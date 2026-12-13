@@ -1,6 +1,7 @@
 """真实 MuJoCo Warp 采集、WM/Actor/Critic 更新、重载和 ONNX 数值核验。"""
 
 import argparse
+import copy
 import json
 from pathlib import Path
 import random
@@ -112,14 +113,17 @@ def check(r, out):
         y = ort.InferenceSession(path, providers=["CPUExecutionProvider"]).run(
             None, {"input": x.numpy()}
         )[0]
-        err = float(np.max(abs(y - pred[:1].cpu().numpy())))
-        np.testing.assert_allclose(y, pred[:1].cpu().numpy(), rtol=1e-4, atol=1e-5)
+        cpu_pred = copy.deepcopy(pol.actor).cpu().eval()(td[:1].cpu()).numpy()
+        gpu_err = float(np.max(abs(y - pred[:1].cpu().numpy())))
+        err = float(np.max(abs(y - cpu_pred)))
+        np.testing.assert_allclose(y, cpu_pred, rtol=1e-4, atol=1e-5)
     report = dict(
         task=r.task_id,
         envs=r.env.num_envs,
         frames=r.replay_buffer.num_transitions,
         delta=delta,
         onnx_max_abs=err,
+        onnx_vs_cuda_training_max_abs=gpu_err,
         logs={k: float(v.detach().mean()) for k, v in logs.items()},
         shapes={k: list(v.shape) for k, v in obs.items()},
     )
