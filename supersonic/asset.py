@@ -44,7 +44,8 @@ def xml(path, *, visual=False, floor=False):
         meshdir=str(Path(path).resolve().parent / "meshes"),
         fusestatic="false",
     )
-    ET.SubElement(root, "option", timestep="0.005", integrator="implicitfast")
+    if floor:
+        ET.SubElement(root, "option", timestep="0.005", integrator="implicitfast")
     if visual:
         assets = ET.SubElement(root, "asset")
         for mesh in src.findall("asset/mesh"):
@@ -134,7 +135,7 @@ def xml(path, *, visual=False, floor=False):
         elif n.endswith("wrist_yaw"):
             shape("box", ".045 .022 .067", pos="0 0 -.077")
         elif n.endswith("hip_pitch"):
-            shape("capsule", ".075", fromto="0 0 -.055 0 0 -.308")
+            shape("capsule", ".075", fromto="0 0 -.105 0 0 -.308")
         elif n.endswith("knee_pitch"):
             shape("capsule", ".055", fromto="0 0 -.04 0 0 -.325")
         elif n.endswith("shoulder_yaw"):
