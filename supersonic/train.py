@@ -93,7 +93,7 @@ def save(r, out, step, identity, ratio):
         slot=b._step,
         filled=b.num_transitions,
         sampling_step=r._sampler._step,
-        states=tensors(r),
+        states={k: v.detach().clone() for k, v in tensors(r).items()},
         cpu=torch.get_rng_state(),
         cuda=torch.cuda.get_rng_state(),
         env_step=e.common_step_counter,
@@ -108,7 +108,7 @@ def save(r, out, step, identity, ratio):
     os.replace(out / "actor.tmp", out / f"actor-{step:06}.pt")
 
 
-@torch.no_grad()
+@torch.inference_mode()
 def resume(r, path, identity, ratio):
     state = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
     if state["identity"] != identity:
@@ -171,7 +171,8 @@ def run(args):
         gpu=torch.cuda.get_device_name(),
         torch=str(torch.__version__),
     )
-    (out / "config.json").write_text(json.dumps(identity, indent=2))
+    if not args.resume:
+        (out / "config.json").write_text(json.dumps(identity, indent=2))
     r.env.reset()
     r._seed_sim_history()
     ratio = Ratio(0.4)
