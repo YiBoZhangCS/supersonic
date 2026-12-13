@@ -108,7 +108,7 @@ def save(r, out, step, identity, ratio):
     os.replace(out / "actor.tmp", out / f"actor-{step:06}.pt")
 
 
-@torch.inference_mode()
+@torch.no_grad()
 def resume(r, path, identity, ratio):
     state = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
     if state["identity"] != identity:
@@ -130,8 +130,9 @@ def resume(r, path, identity, ratio):
     e = r.env.unwrapped
     e.common_step_counter = state["env_step"]
     e._sim_step_counter = state["physics_step"]
-    for k, v in tensors(r).items():
-        v.copy_(state["states"][k])
+    with torch.inference_mode():
+        for k, v in tensors(r).items():
+            v.copy_(state["states"][k])
     c = r.motion_cmd
     c.set_time_steps(slice(None), c.time_steps.clone())
     e.sim.forward()
@@ -171,6 +172,7 @@ def run(args):
         gpu=torch.cuda.get_device_name(),
         torch=str(torch.__version__),
     )
+    identity = json.loads(json.dumps(identity, allow_nan=False))
     if not args.resume:
         (out / "config.json").write_text(json.dumps(identity, indent=2))
     r.env.reset()
