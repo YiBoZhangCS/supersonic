@@ -18,7 +18,7 @@ from supermimic.envs.world_model_env import sample_start
 from supermimic.runners.exporter import _SingleEncoderOnnx, _export_onnx
 
 
-def build(args):
+def build(args, runner_cls=SuperMimicRunner):
     random.seed(args.seed)
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
@@ -41,7 +41,7 @@ def build(args):
         r.wm.batch_size = 64
         r.policy.batch_size = 64
     env = create_env(c.env, 4096 if args.formal else 64, device)
-    return SuperMimicRunner(env, r, task, device=device)
+    return runner_cls(env, r, task, device=device)
 
 
 def update(r):
