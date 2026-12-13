@@ -47,7 +47,26 @@ def solve(m, p):
     n = len(base)
     spec = tree(m)
     q = np.tile(REST, (n, 1))
+    # Start from limb directions to avoid the straight-elbow branch and shoulder flips.
+    for k, side in enumerate(SIDES):
+        j = 16 + k * 7
+        upper = rotate(root.transpose(0, 2, 1), t[side]["upper"])
+        lower = rotate(root.transpose(0, 2, 1), t[side]["lower"])
+        sign = 1 - 2 * k
+        pitch = np.arctan2(upper[:, 0], -upper[:, 2])
+        q[:, j] = np.where(pitch < -1.58, pitch + 2 * np.pi, pitch)
+        q[:, j + 1] = np.arcsin(np.clip(sign * upper[:, 1], 0.02, 0.99))
+        q[:, j + 3] = np.arccos(np.clip((upper * lower).sum(1), -0.99, 0.999))
     lo, hi = m.jnt_range[1:].T
+    q = np.clip(q, lo, hi)
+    _, initial, _ = fk(spec, base, root, q)
+    for k, side in enumerate(SIDES):
+        j = 16 + k * 7
+        lower = rotate(initial[j + 1].transpose(0, 2, 1), t[side]["lower"])
+        q[:, j + 2] = np.clip(
+            np.arctan2((1 - 2 * k) * lower[:, 1], lower[:, 0]), -1.5, 1.5
+        )
+    q = gaussian_filter1d(q, 2, axis=0)
     for it in range(13):
         pos, rot, axes = fk(spec, base, root, q)
 
@@ -125,7 +144,52 @@ def solve(m, p):
             )
         if it in (2, 5, 8, 10):
             q = gaussian_filter1d(q, 2, axis=0)
-    q = gaussian_filter1d(q, 1.2, axis=0)
+    q = gaussian_filter1d(q, 2.1, axis=0)
+    # Resolve arm-to-torso/leg penetrations by the signed-distance Jacobian
+    # over the movable arm columns. All checks below use the corrected poses.
+    d = mj.MjData(m)
+    quat = Rotation.from_matrix(root).as_quat()[:, [3, 0, 1, 2]]
+    jac1 = np.empty((3, m.nv))
+    jac2 = np.empty_like(jac1)
+    for _ in range(3):
+        shift = np.zeros_like(q)
+        for f in range(n):
+            d.qpos[:3] = base[f]
+            d.qpos[3:7] = quat[f]
+            d.qpos[7:] = q[f]
+            mj.mj_fwdPosition(m, d)
+            for c in d.contact:
+                if 0 in c.geom or c.dist > -0.003:
+                    continue
+                b1, b2 = m.geom_bodyid[c.geom]
+                mj.mj_jac(m, d, jac1, None, c.pos, b1)
+                mj.mj_jac(m, d, jac2, None, c.pos, b2)
+                grad = c.frame[:3] @ (jac2[:, 22:] - jac1[:, 22:])
+                shift[f, 16:] += grad * ((0.004 - c.dist) / (grad @ grad + 0.002))
+        if not np.any(shift):
+            break
+        q = np.clip(
+            q + gaussian_filter1d(np.clip(shift, -0.13, 0.13), 1.8, axis=0), lo, hi
+        )
+    pos, rot, _ = fk(spec, base, root, q)
+    # Translate the root by the common residual of planted soles. Blend each
+    # stance segment into swing without removing ballistic vertical motion.
+    correction = np.zeros((n, 2))
+    weight = np.zeros(n)
+    for k, s in enumerate(SIDES):
+        i = 5 + 6 * k
+        center = pos[i] + rotate(rot[i], [0.0425, 0, -0.056])
+        edges = np.flatnonzero(
+            np.diff(np.r_[False, t[s]["contact"], False].astype(int))
+        )
+        for start, stop in edges.reshape(-1, 2):
+            xy = center[start:stop, :2]
+            correction[start:stop] += np.median(xy, axis=0) - xy
+            weight[start:stop] += 1
+    correction = gaussian_filter1d(
+        correction / np.maximum(weight[:, None], 1), 1.4, axis=0
+    )
+    base[:, :2] += np.clip(correction, -0.08, 0.08)
     pos, rot, _ = fk(spec, base, root, q)
     soles = []
     slip = []
