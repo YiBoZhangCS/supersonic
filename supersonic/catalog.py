@@ -32,7 +32,7 @@ def build(metadata, raw, out):
     seen, actors, sources = set(), set(), set()
     with metadata.open(newline="") as src, (out / "catalog.jsonl").open("w") as dst:
         for row in csv.DictReader(src):
-            name = row["move_name"]
+            name = row["filename"]
             path = Path(row["move_soma_uniform_path"])
             if (
                 path.is_absolute()
