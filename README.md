@@ -64,19 +64,41 @@ python -u -m supersonic.train K2 "$SS/pack02" "$RUN" --asset "$K2_XML" --resume
 ## 留出评估与 Demo
 
 ```bash
-# 核对空闲卡和 EGL 编号后执行。例：正式训练到 5000 步后，使用未占用的 4 号卡渲染。
-cd "$HOME/research/runtime/supersonic-$EVAL_SHA"
-export CUDA_VISIBLE_DEVICES=4 MUJOCO_EGL_DEVICE_ID=4 TORCH_COMPILE_DISABLE=1 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
-STEP=005000
-python -u -m supersonic.rollout "$SS" "$K2_XML" "$RUN/actor-$STEP.pt" "$SS/evals/formal02-$STEP" --videos 6
-# 服务已在 ss-demo 中运行。仅在停止后重启：
-cd "$HOME/research/runtime/supersonic-$WEB_SHA"
-tmux new-session -d -s ss-demo -c "$PWD" 'exec /usr/local/anaconda3/envs/supermimic/bin/python -m supersonic.demo /data3/zhangyibo/supersonic --port 8731 >> /data3/zhangyibo/supersonic/logs/demo.log 2>&1'
-# 停止网站，不影响训练
-tmux send-keys -t ss-demo C-c
+# 500、5k、50k、160k 已在 $EVAL_SHA 完成，不重跑。以下仅用于最终 320k。
+# 先核实退出码、物理卡与 EGL 编号、评估会话和目录；不复用已占用的其他任务资源。
+export FINAL_EVAL_SHA=23cce4579ea4c5c59370b311f5c94b642b021da3
+cd "$HOME/research/runtime/supersonic-$FINAL_EVAL_SHA"
+export CUDA_VISIBLE_DEVICES=3 MUJOCO_EGL_DEVICE_ID=3 TORCH_COMPILE_DISABLE=1 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
+STEP=320000
+test "$(cat "$SS/logs/formal02.exit")" = 0 && test -s "$RUN/actor-$STEP.pt" && \
+  test ! -e "$SS/evals/formal02-$STEP" && \
+  python -u -m supersonic.rollout "$SS" "$K2_XML" "$RUN/actor-$STEP.pt" "$SS/evals/formal02-$STEP" --videos 6 --physical-return
 ```
 
+服务已在 `ss-demo` 中运行。仅在停止后重启：
+
+```bash
+cd "$HOME/research/runtime/supersonic-$WEB_SHA"
+tmux new-session -d -s ss-demo -c "$PWD" 'exec /usr/local/anaconda3/envs/supermimic/bin/python -m supersonic.demo /data3/zhangyibo/supersonic --port 8731 >> /data3/zhangyibo/supersonic/logs/demo.log 2>&1'
+```
+
+停止网站（不影响训练）：`tmux send-keys -t ss-demo C-c`。
+
 服务只在服务器本机 `127.0.0.1:8731` 监听。开发机隧道若断开，运行 `ssh -NT -L 127.0.0.1:8731:127.0.0.1:8731 server-zhe`，打开 [Demo](http://127.0.0.1:8731/)。本次后台隧道可由 `ssh -S ~/research/runtime/supersonic/demo.sock -O exit server-zhe` 单独关闭。网站每 30 秒读取 Run 指标和已完成的 `evals/*/report.json`；原始 BVH、模型、NPZ 和私有文件不作为静态目录发布。后续完整留出建议选 5k、50k、160k、320k，同一 checkpoint 不重复启动；每次用新目录。网页有诊断与正式两类选择。
+
+### 固定回放上的 World Model 检查
+
+`evals/formal02-160000/wm-horizons.json` 已有 50k 与 160k 的对比。以 160k 的同一份训练回放诊断模型误差，不是独立留出成绩。最终训练完成并核实 `resume.pt` 保存步为 320000 后，**只追加评估最终模型**，不重算早期模型。核对所有报告的 `sample_sha256` 相同。此处不启用 GPU，也不恢复或写入训练进程。
+
+```bash
+cd "$HOME/research/runtime/supersonic-59557c031baec6d292b3acbd1839b8ed1e23ee61"
+D="$SS/evals/formal02-160000"
+CUDA_VISIBLE_DEVICES='' TORCH_COMPILE_DISABLE=1 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 \
+  python -m supersonic.wm_eval "$D/resume-160000.pt" "$RUN/resume.pt" \
+  --seed 1213 --out "$SS/evals/formal02-320000/wm-horizons.json"
+```
+
+同一命令也支持用 `$SS/evals/formal02-050000/wm-050000.pt` 和 `$D/wm-160000.pt` 替换第二个输入，指定一个全新输出路径以复核早期对比。详见[评估记录](docs/评估.md)。
 
 ## 依据
 
