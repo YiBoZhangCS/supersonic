@@ -11,6 +11,7 @@ import numpy as np
 
 from .asset import BODY30
 from .control import POLICY_HZ, SERVO_HZ, session_for, validate_motion
+from .rapid import validate, validate_report
 from .rollout import movie, rollout, scene
 from .soma import skeleton
 
@@ -22,16 +23,28 @@ CASES = {
 }
 
 
-def run(root, asset, out):
-    ev = root / "evals/formal02-230000"
-    arc = root / "archives/k2-nominal-02-230000"
+def run(root, asset, out, rapid_run=None, step=230000, team_only=False):
+    if rapid_run is not None:
+        if step not in (10000, 20000, 30000, 40000):
+            raise ValueError("not a rapid milestone")
+        arc = rapid_run
+        ev = arc / "evals" / f"{step:06}"
+        if (ev / "actor.sha256").read_text().strip() != sha256(
+            (arc / f"actor-{step:06}.pt").read_bytes()
+        ).hexdigest():
+            raise ValueError("actor mismatch")
+    else:
+        if step != 230000:
+            raise ValueError("need --rapid-run")
+        ev = root / "evals/formal02-230000"
+        arc = root / "archives/k2-nominal-02-230000"
     cfg = json.loads((arc / "config.json").read_text())
     raw = json.loads((ev / "report.json").read_text())
     results = {v["key"]: v for v in raw}
-    if len(results) != 337 or any(
-        r["step"] != 230000 or r["source"] != cfg["sha"] for r in raw
-    ):
-        raise ValueError("unverified evaluation")
+    validate(cfg["data"])
+    validate_report(raw, step, cfg["sha"])
+    if rapid_run is not None and cfg.get("profile") != "rapid":
+        raise ValueError("wrong run")
     out.mkdir(parents=True, exist_ok=False)
     for p in [arc / "config.json", ev / "motion.onnx"]:
         shutil.copyfile(p, out / p.name)
@@ -39,7 +52,7 @@ def run(root, asset, out):
     params = cfg["drives"]
     m = scene(asset, params)
     manifest = dict(
-        step=230000,
+        step=step,
         train_sha=cfg["sha"],
         eval_sha=subprocess.check_output(
             ["git", "rev-parse", "HEAD"], text=True
@@ -50,9 +63,14 @@ def run(root, asset, out):
         sha256={},
         cases={},
     )
-    with (root / "catalog-v2/catalog.jsonl").open() as f:
-        catalog = {x["name"]: x for x in map(json.loads, f) if x["status"] == "test"}
-    for name, key in [("hold", None), ("standwalk", None), *CASES.items()]:
+    cases = [("hold", None), ("standwalk", None)]
+    if not team_only:
+        cases.extend(CASES.items())
+        with (root / "catalog-v2/catalog.jsonl").open() as f:
+            catalog = {
+                x["name"]: x for x in map(json.loads, f) if x["status"] == "test"
+            }
+    for name, key in cases:
         p = (
             root / "ik02/test" / key[:2] / (key + ".npz")
             if key
@@ -136,7 +154,7 @@ def run(root, asset, out):
             row = json.loads(p.with_suffix(".json").read_text())
             human = skeleton(root / "raw" / catalog[row["name"]]["path"])
             stats["video"] = key + ".mp4"
-            movie(m, x, trace, human, out / stats["video"], 230000)
+            movie(m, x, trace, human, out / stats["video"], step)
         manifest["cases"][name] = stats
         print(name, stats, flush=True)
     manifest["sha256"] = {
@@ -151,4 +169,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     for k in ("root", "asset", "out"):
         p.add_argument(k, type=Path)
+    p.add_argument("--rapid-run", type=Path)
+    p.add_argument("--step", type=int, default=230000)
+    p.add_argument("--team-only", action="store_true")
     run(**vars(p.parse_args()))
