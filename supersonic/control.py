@@ -15,7 +15,7 @@ POLICY_HZ, SERVO_HZ = 50, 200
 DIV = SERVO_HZ // POLICY_HZ
 BODY = np.array([BODY30.index(n) for n in BODY28])
 HEAD = np.array([BODY30.index(n) for n in ("head_yaw", "head_pitch")])
-# Indexed by the joint-space order in the three MotorApi groups, NOT by R5 aliases.
+# MJCF joint proposals. NEVER MotorApi wire order, polarity or motor units.
 GROUPS = {"leg": BODY30[:12], "arm": BODY30[16:], "waist": ("waist_yaw", "waist_roll")}
 GROUP_IDX = {k: np.array([BODY30.index(n) for n in v]) for k, v in GROUPS.items()}
 

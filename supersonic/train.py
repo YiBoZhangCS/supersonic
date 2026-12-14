@@ -15,7 +15,7 @@ from supermimic.runners.supermimic_runner import Ratio, SuperMimicRunner
 from .actuation import profile
 from .asset import BODY30, SHA
 from .ik import model
-from .rapid import PROFILES, validate
+from .rapid import PROFILES, verify_pack
 from .smoke import build, parser, update
 
 
@@ -153,10 +153,13 @@ def run(args):
         raise ValueError("wrong data profile")
     if not args.diagnostic and (meta["train"] < 90000 or meta["hours"] < 170):
         raise ValueError("incomplete K2 motion corpus")
+    if args.profile is None:
+        args.profile = "full" if args.diagnostic else "rapid"
     budget, interval, decay = PROFILES[args.profile]
     rapid = args.profile == "rapid"
     if rapid:
-        validate(meta)
+        if verify_pack(args.motion) != meta:
+            raise ValueError("unstable pack")
         if args.motion.resolve().name != "pack02":
             raise ValueError("expected pack02")
     if args.warm_actor and (not rapid or args.resume):
@@ -187,6 +190,10 @@ def run(args):
         torch=str(torch.__version__),
     )
     identity = json.loads(json.dumps(identity, allow_nan=False))
+    if args.calibration:
+        identity["calibration_sha256"] = sha256(
+            args.calibration.read_bytes()
+        ).hexdigest()
     if rapid:
         identity.update(
             profile=args.profile, save_interval=interval, cosine_steps=decay
@@ -221,7 +228,8 @@ def run(args):
             if "actor_transfer" in prior:
                 identity["actor_transfer"] = prior["actor_transfer"]
     if not args.resume:
-        (out / "config.json").write_text(json.dumps(identity, indent=2))
+        (out / "config.tmp").write_text(json.dumps(identity, indent=2))
+        os.replace(out / "config.tmp", out / "config.json")
     r.env.reset()
     r._seed_sim_history()
     ratio = Ratio(0.4)
@@ -327,7 +335,11 @@ if __name__ == "__main__":
     p.set_defaults(formal=True)
     from pathlib import Path
 
-    p.add_argument("--profile", choices=PROFILES, default="full")
+    p.add_argument(
+        "--profile",
+        choices=PROFILES,
+        help="default: rapid; 320k requires explicit full",
+    )
     p.add_argument("--warm-actor", type=Path)
     p.add_argument("--diagnostic", action="store_true")
     p.add_argument("--resume", action="store_true")

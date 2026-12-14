@@ -1,7 +1,9 @@
 """Budget and restart-safe evaluation queue. Does not import torch or touch the GPU."""
 
 import argparse
+import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -21,16 +23,71 @@ def validate(meta):
         raise ValueError("rapid requires the complete frozen pack02")
 
 
+def verify_pack(folder):
+    """Recompute pack.py's ordered, per-clip payload digest, not just the receipt."""
+    import numpy as np
+
+    from .asset import BODY30
+    from .motion import FIELDS, FPS
+
+    meta = json.loads((folder / "manifest.json").read_text())
+    validate(meta)
+    ends = np.load(folder / "motion_ends.npy", allow_pickle=False)
+    keys = json.loads((folder / "motion_names.json").read_text())
+    if (
+        tuple(json.loads((folder / "joint_names.json").read_text())) != BODY30
+        or np.load(folder / "fps.npy").item() != FPS
+        or len(keys) != meta["train"]
+        or len(set(keys)) != len(keys)
+        or keys != sorted(keys)
+        or ends.shape != (len(keys),)
+        or ends.dtype.kind not in "iu"
+        or int(ends[-1]) != meta["frames"]
+        or ends[0] <= 0
+        or np.any(ends[1:] <= ends[:-1])
+    ):
+        raise ValueError("pack structure")
+    arrays = [
+        np.load(folder / (k + ".npy"), allow_pickle=False, mmap_mode="r")
+        for k in FIELDS
+    ]
+    if any(
+        a.shape != (meta["frames"], w) or a.dtype != np.float32
+        for a, w in zip(arrays, (3, 4, 3, 3, 30, 30), strict=True)
+    ):
+        raise ValueError("pack dtype or dimensions")
+    digest = hashlib.sha256()
+    start = 0
+    for key, end in zip(keys, ends, strict=True):
+        digest.update(key.encode())
+        for a in arrays:
+            digest.update(memoryview(a[start:end]))
+        start = int(end)
+    if digest.hexdigest() != CORPUS:
+        raise ValueError("pack bytes changed")
+    return meta
+
+
 def validate_report(rows, step, sha):
     if (
         len(rows) != 337
         or len({r["key"] for r in rows}) != 337
         or sum(r["reference_frames"] for r in rows) != 111537
+        or hashlib.sha256(
+            json.dumps(
+                sorted((r["key"], r["reference_frames"]) for r in rows),
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
+        != "f50f31aa6544d9b080cb8379c2188c1b4582d4ffef35717a6233639ab5baa22c"
         or any(
             r["diagnostic"]
             or r["step"] != step
             or r["source"] != sha
-            or "normalized_physical_return" not in r
+            or not math.isfinite(r.get("normalized_physical_return", math.nan))
+            or not 1 <= r["frames"] <= r["reference_frames"]
+            or r["scored_steps"] != r["frames"] - 1
+            or (r["reason"] == "motion_end" and r["frames"] != r["reference_frames"])
             for r in rows
         )
     ):
@@ -67,6 +124,7 @@ def queue(root, run, asset, watch):
                 ):
                     return
                 time.sleep(15)
+            actor_hash = hashlib.sha256(actor.read_bytes()).hexdigest()
             if not (out / "report.json").exists():
                 tmp = dest / (out.name + ".partial-" + str(time.time_ns()))
                 env = dict(
@@ -100,7 +158,12 @@ def queue(root, run, asset, watch):
                 validate_report(
                     json.loads((tmp / "report.json").read_text()), step, sha
                 )
+                (tmp / "actor.sha256").write_text(actor_hash + "\n")
                 tmp.rename(out)
+            if (out / "actor.sha256").read_text().strip() != actor_hash or not (
+                out / "motion.onnx"
+            ).is_file():
+                raise ValueError("missing ONNX or changed actor")
             rows = json.loads((out / "report.json").read_text())
             validate_report(rows, step, sha)
             print(

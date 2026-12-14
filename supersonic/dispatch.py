@@ -87,6 +87,19 @@ class Routing:
             ):
                 raise ValueError("power")
             for n, f, v in zip(motors, force, speed, strict=True):
+                # Screening references ONLY: kepler_tcp legAliasMaxTorque and
+                # SDK arm_max_torque_limit, not continuous or approved ratings.
+                limit = (
+                    300
+                    if "wrist" in n
+                    else 3000
+                    if "elbow" in n
+                    else 4500
+                    if "ankle" in n
+                    else 8000
+                )
+                if abs(f) > limit:
+                    raise ValueError("rod screening limit: " + n)
                 rods[n] = dict(conjugate_N=float(f), speed_m_s=float(v))
         # SDK actuator slots 5,6 are L6,L7. Pilot monitor columns are L7,L6.
         order = [

@@ -61,6 +61,8 @@ class PilotMapping:
         )
 
     def decode(self, r):
+        # The publisher uses semantic slots thigh,knee (53,52 / 73,72),
+        # not Pilot monitor's numeric aliases. Do not sort by integer ID.
         if r.get("pos_frame") != "r5":
             raise ValueError("not R5")
         flat = np.concatenate(
@@ -119,11 +121,27 @@ class PilotMapping:
                     return np.array([values[k] for k in motors]) * 1e-3
 
                 h = 0.004
+                kind = {
+                    "hip_pitch": "THIGH",
+                    "knee_pitch": "KNEE",
+                    "elbow_pitch": "ELBOW",
+                    "ankle_pitch": "ANKLE",
+                    "wrist_pitch": "WRIST",
+                }[suffixes[0]]
+                lo, hi = (
+                    getattr(self.linear, kind + "_LENGTH_" + s) for s in ("MIN", "MAX")
+                )
                 cols = []
                 for i in ids:
                     delta = np.zeros(30)
                     delta[i] = h
-                    cols.append((lengths(q + delta) - lengths(q - delta)) / (2 * h))
+                    a, b = lengths(q + delta), lengths(q - delta)
+                    # Central differences through clamped lengths are not a valid Jacobian.
+                    if np.any(np.minimum(a, b) * 1000 <= lo + 0.01) or np.any(
+                        np.maximum(a, b) * 1000 >= hi - 0.01
+                    ):
+                        raise ValueError("rod travel boundary: " + str(names))
+                    cols.append((a - b) / (2 * h))
                 jac = np.stack(cols, axis=1)
                 if (
                     np.linalg.svd(jac, compute_uv=False).min() < 0.001

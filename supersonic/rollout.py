@@ -25,6 +25,12 @@ def export(path, out):
     from supermimic.tasks.task_spec import TasksCfg, resolve_task_specs
 
     ck = torch.load(path, map_location="cpu", weights_only=True)
+    if path.stem != f"actor-{ck['step']:06}":
+        raise ValueError("actor step/file mismatch")
+    if ck["identity"].get("profile") == "rapid" and ck["identity"] != json.loads(
+        (path.parent / "config.json").read_text()
+    ):
+        raise ValueError("actor does not belong to this run")
     cfg = ck["identity"]["cfg"]
     actor = MultiEncoderAE(
         96,
