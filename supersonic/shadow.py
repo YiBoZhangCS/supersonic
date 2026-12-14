@@ -13,7 +13,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from .asset import BODY28, BODY30
-from .control import DIV, Shadow, bundle, vector
+from .control import BODY, DIV, Shadow, bundle, vector
 
 
 def load_npz(folder, manifest, name):
@@ -217,6 +217,7 @@ def rows(args):
     max_error = 0.0
     peak_tau = 0.0
     late = 0
+    previous_ns = None
     for i, item in enumerate(source):
         tick = item.pop("tick", i)
         frame = tick // DIV
@@ -259,8 +260,15 @@ def rows(args):
                     )
                 ),
             )
+        period = None if previous_ns is None else item["source_ns"] - previous_ns
+        previous_ns = item["source_ns"]
         yield dict(
             kind="sample",
+            period_ns=period,
+            shadow_p=(
+                drives.kp[BODY] * (np.asarray(proposal["target"])[BODY] - q[BODY])
+            ).tolist(),
+            shadow_d=(-drives.kd[BODY] * dq[BODY]).tolist(),
             tick=tick,
             **item,
             wall_ns=time.time_ns(),
