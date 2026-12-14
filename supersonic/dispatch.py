@@ -172,7 +172,15 @@ if __name__ == "__main__":
     p.add_argument(
         "cases",
         nargs="+",
-        choices=["hold", "standwalk", "standing", "reach", "walk", "down_fail"],
+        choices=[
+            "hold",
+            "arm_probe",
+            "standwalk",
+            "standing",
+            "reach",
+            "walk",
+            "down_fail",
+        ],
     )
     args = p.parse_args()
     for case in args.cases:

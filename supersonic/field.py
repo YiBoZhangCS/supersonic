@@ -23,6 +23,29 @@ CASES = {
 }
 
 
+def team_reference(x, name):
+    """Derived simulation probes, never absolute setpoints for the installed robot."""
+    if name not in ("hold", "arm_probe"):
+        return x
+    length = 751 if name == "hold" else 401
+    y = {}
+    for k, v in x.items():
+        y[k] = v if k in ("fps", "joint_names") else np.repeat(v[60:61], length, axis=0)
+        if "vel" in k:
+            y[k].fill(0)
+    if name == "arm_probe":
+        # 1s rest, 2s forward, 2s hold, 2s return, 1s rest, C2 endpoints.
+        t = np.arange(length) / POLICY_HZ
+        u = np.clip(np.minimum(t - 1, 7 - t) / 2, 0, 1)
+        displacement = 0.15 * u**3 * (10 - 15 * u + 6 * u * u)
+        speed = 0.15 * 30 * u**2 * (1 - u) ** 2 * np.sign(4 - t) / 2
+        for side in ("left", "right"):
+            j = BODY30.index(side + "_shoulder_pitch")
+            y["joint_pos"][:, j] += displacement
+            y["joint_vel"][:, j] = speed
+    return y
+
+
 def run(root, asset, out, rapid_run=None, step=230000, team_only=False):
     if rapid_run is not None:
         if step not in (10000, 20000, 30000, 40000):
@@ -63,7 +86,7 @@ def run(root, asset, out, rapid_run=None, step=230000, team_only=False):
         sha256={},
         cases={},
     )
-    cases = [("hold", None), ("standwalk", None)]
+    cases = [("hold", None), ("arm_probe", None), ("standwalk", None)]
     if not team_only:
         cases.extend(CASES.items())
         with (root / "catalog-v2/catalog.jsonl").open() as f:
@@ -78,13 +101,7 @@ def run(root, asset, out, rapid_run=None, step=230000, team_only=False):
         )
         with np.load(p) as clip:
             x = dict(clip)
-        if name == "hold":
-            # Hold the same double-support reference after the initial settling transient.
-            for k, v in x.items():
-                if k not in ("fps", "joint_names"):
-                    x[k] = np.repeat(v[60:61], 751, axis=0)
-                if "vel" in k:
-                    x[k].fill(0)
+        x = team_reference(x, name)
         validate_motion(x)
         np.savez(out / (name + ".npz"), **x)
         samples = []

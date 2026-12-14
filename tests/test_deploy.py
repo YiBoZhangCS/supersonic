@@ -14,6 +14,24 @@ from supersonic.dispatch import Routing
 
 
 class Deploy(unittest.TestCase):
+    def test_team_probe(self):
+        from supersonic.field import team_reference
+
+        x = dict(
+            joint_pos=np.tile(REST, (61, 1)),
+            joint_vel=np.ones((61, 30)),
+            fps=50,
+            joint_names=BODY30,
+        )
+        a = team_reference(x, "arm_probe")
+        q = a["joint_pos"]
+        dq = a["joint_vel"]
+        np.testing.assert_allclose(q[0], q[-1])
+        np.testing.assert_allclose(q[200, [16, 23]] - q[0, [16, 23]], 0.15)
+        self.assertEqual(np.flatnonzero(np.ptp(q, axis=0) > 0).tolist(), [16, 23])
+        self.assertEqual(float(abs(dq[[0, 50, 150, 250, 350, 400]]).max()), 0.0)
+        self.assertLess(abs(np.gradient(q, 0.02, axis=0) - dq).max(), 1e-4)
+
     def test_response(self):
         def gen(seed):
             u = np.random.default_rng(seed).normal(size=1000)

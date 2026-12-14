@@ -15,7 +15,7 @@ p=Path(sys.argv[1])
 if not p.name.endswith('.jsonl.gz'):raise ValueError('incomplete file')
 with gzip.open(p,'rt') as f:
  h=json.loads(next(f));n=0
- if h['kind']!='header' or h['mode']!='replay' or h['enabled'] is not False or h['case'] not in ('hold','standwalk'):raise ValueError('only simulation logs are eligible')
+ if h['kind']!='header' or h['mode']!='replay' or h['enabled'] is not False or h['case'] not in ('hold','arm_probe','standwalk'):raise ValueError('only simulation logs are eligible')
  for line in f:
   r=json.loads(line)
   if r['kind']=='end':break

@@ -299,7 +299,15 @@ if __name__ == "__main__":
     p.add_argument("bundle", type=Path)
     p.add_argument(
         "--case",
-        choices=["hold", "standwalk", "standing", "reach", "walk", "down_fail"],
+        choices=[
+            "hold",
+            "arm_probe",
+            "standwalk",
+            "standing",
+            "reach",
+            "walk",
+            "down_fail",
+        ],
         default="hold",
     )
     p.add_argument("--stage", choices=["upper", "lower", "full"], default="upper")

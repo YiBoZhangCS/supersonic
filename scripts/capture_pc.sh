@@ -7,7 +7,7 @@ bundle=${BUNDLE_ID:-k2-230000}
 [[ $bundle =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$ ]] || exit 2
 case "$source" in replay|passive8848) ;; *) exit 2;; esac
 case "$stage" in upper|lower|full) ;; *) exit 2;; esac
-case "$clip" in hold|standwalk) ;; *) exit 2;; esac
+case "$clip" in hold|arm_probe|standwalk) ;; *) exit 2;; esac
 mkdir -p "$dump"
 file="$dump/$(date +%Y%m%dT%H%M%S%N)-$source-$stage-$clip.jsonl.gz"
 ssh -T -o ConnectTimeout=5 -o BatchMode=yes -o ServerAliveInterval=5 -o ServerAliveCountMax=2 kepler \
