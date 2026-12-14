@@ -96,9 +96,11 @@ def set_reference(d, x, t):
     d.qpos[:] = np.r_[x["root_pos_w"][t], x["root_quat_w"][t], x["joint_pos"][t]]
 
 
-def rollout(m, session, params, x, net):
+def rollout(m, session, params, x, net, scorer=None):
     import torch
 
+    if scorer is not None:
+        scorer.reset()
     d = mj.MjData(m)
     ref = mj.MjData(m)
     set_reference(d, x, 0)
@@ -153,6 +155,8 @@ def rollout(m, session, params, x, net):
             )
             sat.append(np.mean(abs(tau - d.ctrl) > 1e-5))
             mj.mj_step(m, d)
+        if scorer is not None:
+            scorer.observe(d, prev)
         mj.mj_forward(m, d)
         if not np.isfinite(d.qpos).all() or d.time < (t + 1) * 0.02 - 1e-7:
             raise RuntimeError("simulation reset/nonfinite")
@@ -164,7 +168,8 @@ def rollout(m, session, params, x, net):
                 vel = np.empty(6)
                 mj.mj_objectVelocity(m, d, mj.mjtObj.mjOBJ_GEOM, g, vel, 0)
                 slip.append(np.linalg.norm(vel[3:5]))
-    return np.array(trace), dict(
+    trace = np.array(trace)
+    return trace, dict(
         reason=reason,
         frames=len(trace),
         reference_frames=len(x["joint_pos"]),
@@ -172,6 +177,7 @@ def rollout(m, session, params, x, net):
         saturated_fraction=float(np.mean(sat)) if sat else None,
         slip_mean_m_s=float(np.mean(slip)) if slip else None,
         onnx_max_abs=max_onnx,
+        **(scorer.score(x, trace) if scorer is not None else {}),
     )
 
 
@@ -273,6 +279,11 @@ def evaluate(a):
     step = int(a.checkpoint.stem.split("-")[-1])
     params = identity["drives"]
     m = scene(a.asset, params)
+    scorer = None
+    if a.physical_return:
+        from .physical_return import PhysicalReturn
+
+        scorer = PhysicalReturn(a.asset, m)
     with (a.root / "catalog-v2/catalog.jsonl").open() as f:
         catalog = {r["name"]: r for r in map(json.loads, f) if r["status"] == "test"}
     rows = []
@@ -295,7 +306,7 @@ def evaluate(a):
             x = dict(clip)
         if tuple(x["joint_names"]) != BODY30 or x["fps"] != 50:
             raise ValueError("contract")
-        trace, stats = rollout(m, session, params, x, net)
+        trace, stats = rollout(m, session, params, x, net, scorer)
         record = dict(
             **stats,
             category=category,
@@ -315,7 +326,9 @@ def evaluate(a):
         print(record, flush=True)
         if a.preview and len(rendered) >= a.videos:
             break
-    (a.out / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False))
+    tmp = a.out / "report.tmp"
+    tmp.write_text(json.dumps(report, indent=2, allow_nan=False))
+    tmp.replace(a.out / "report.json")
 
 
 if __name__ == "__main__":
@@ -324,4 +337,9 @@ if __name__ == "__main__":
         p.add_argument(k, type=Path)
     p.add_argument("--videos", type=int, default=4)
     p.add_argument("--preview", action="store_true")
+    p.add_argument(
+        "--physical-return",
+        action="store_true",
+        help="Score mjlab rewards in the same physics pass",
+    )
     evaluate(p.parse_args())
