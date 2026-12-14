@@ -2,16 +2,21 @@
 
 import json
 import math
+import os
+import signal
+import subprocess
 import time
 from dataclasses import asdict
-import os
-import subprocess
+from hashlib import sha256
+
 import torch
-from supermimic.runners.supermimic_runner import SuperMimicRunner, Ratio
-from .smoke import parser, build, update
+from supermimic.runners.supermimic_runner import Ratio, SuperMimicRunner
+
 from .actuation import profile
-from .ik import model
 from .asset import BODY30, SHA
+from .ik import model
+from .rapid import PROFILES, validate
+from .smoke import build, parser, update
 
 
 class PaperRunner(SuperMimicRunner):
@@ -148,9 +153,18 @@ def run(args):
         raise ValueError("wrong data profile")
     if not args.diagnostic and (meta["train"] < 90000 or meta["hours"] < 170):
         raise ValueError("incomplete K2 motion corpus")
+    budget, interval, decay = PROFILES[args.profile]
+    rapid = args.profile == "rapid"
+    if rapid:
+        validate(meta)
+        if args.motion.resolve().name != "pack02":
+            raise ValueError("expected pack02")
+    if args.warm_actor and (not rapid or args.resume):
+        raise ValueError("actor transfer requires a new rapid run")
     out = args.out
     out.mkdir(parents=True, exist_ok=args.resume)
     r = build(args, PaperRunner)
+    r.cfg.max_iterations = budget
     paper_adam(r)
     e = r.env.unwrapped
     robot = e.scene["robot"]
@@ -173,6 +187,39 @@ def run(args):
         torch=str(torch.__version__),
     )
     identity = json.loads(json.dumps(identity, allow_nan=False))
+    if rapid:
+        identity.update(
+            profile=args.profile, save_interval=interval, cosine_steps=decay
+        )
+        if args.warm_actor:
+            ck = torch.load(args.warm_actor, weights_only=True, map_location="cpu")
+            src = ck["identity"]
+            if (
+                src["asset"] != SHA
+                or src["data"] != meta
+                or ck.keys() != {"step", "identity", "actor"}
+            ):
+                raise ValueError("not a matching actor-only transfer")
+            for key in (
+                "history_length",
+                "actor_obs",
+                "representation",
+                "slot_mix",
+                "latent_dim",
+                "actor_hidden_dims",
+            ):
+                if src["cfg"][key] != identity["cfg"][key]:
+                    raise ValueError(key)
+            r.policy_learner.actor.load_state_dict(ck["actor"], strict=True)
+            identity["actor_transfer"] = dict(
+                step=ck["step"],
+                source=src["sha"],
+                sha256=sha256(args.warm_actor.read_bytes()).hexdigest(),
+            )
+        elif args.resume:
+            prior = json.loads((out / "config.json").read_text())
+            if "actor_transfer" in prior:
+                identity["actor_transfer"] = prior["actor_transfer"]
     if not args.resume:
         (out / "config.json").write_text(json.dumps(identity, indent=2))
     r.env.reset()
@@ -190,15 +237,35 @@ def run(args):
         r.motion.time_step_total,
         flush=True,
     )
+    if args.resume:
+        metrics = out / "metrics.jsonl"
+        if metrics.exists():
+            old = metrics.read_bytes()
+            keep = b"".join(
+                line
+                for line in old.splitlines(keepends=True)
+                if line.endswith(b"\n") and json.loads(line)["step"] <= start
+            )
+            if old != keep:
+                (out / f"metrics-before-resume-{time.time_ns()}.jsonl").write_bytes(old)
+                (out / "metrics.tmp").write_bytes(keep)
+                os.replace(out / "metrics.tmp", metrics)
+        if (out / "paused.json").exists():
+            (out / "paused.json").rename(out / f"paused-{time.time_ns()}.json")
+    stopping = []
+
+    def pause(signum, frame):
+        stopping.append(signum)
+
+    signal.signal(signal.SIGINT, pause)
+    signal.signal(signal.SIGTERM, pause)
     then = time.monotonic()
     last = start
     logs = {}
     window = []
     for step in range(start, stop):
         r.step()
-        lr = 0.0002 * (
-            0.03 + 0.97 * (1 + math.cos(math.pi * min(step / 250000, 1))) / 2
-        )
+        lr = 0.0002 * (0.03 + 0.97 * (1 + math.cos(math.pi * min(step / decay, 1))) / 2)
         if ratio(step) and r.replay_buffer.num_transitions >= 8:
             for opt in optimizers(r):
                 opt.param_groups[0]["lr"].fill_(lr)
@@ -218,7 +285,7 @@ def run(args):
                 )
             )
         it = step + 1
-        if it % 100 == 0 or it in (1, 10, 20, 50, 250) or it == stop:
+        if it % 100 == 0 or it in (1, 10, 20, 50, 250) or it == stop or stopping:
             physical = torch.stack(window).mean(0).tolist()
             window.clear()
             now = time.monotonic()
@@ -242,14 +309,26 @@ def run(args):
             r.logger.ep_extras.clear()
             last = it
             then = now
-        if it % 5000 == 0 or it == stop or it == 500:
+        if it % interval == 0 or it == stop or (not rapid and it == 500) or stopping:
             save(r, out, it, identity, ratio)
+            if rapid and it % interval == 0:
+                # Immutable link survives the next atomic resume.pt replacement.
+                os.link(out / "resume.pt", out / f"resume-{it:06}.pt")
+            if stopping and it < stop:
+                (out / "paused.json").write_text(
+                    json.dumps(dict(step=it, signal=stopping[0]))
+                )
+                break
     r.env.close()
 
 
 if __name__ == "__main__":
     p = parser()
     p.set_defaults(formal=True)
+    from pathlib import Path
+
+    p.add_argument("--profile", choices=PROFILES, default="full")
+    p.add_argument("--warm-actor", type=Path)
     p.add_argument("--diagnostic", action="store_true")
     p.add_argument("--resume", action="store_true")
     run(p.parse_args())

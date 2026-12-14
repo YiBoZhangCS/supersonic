@@ -1,25 +1,28 @@
 """Held-out ONNX → PD → native MuJoCo. Only the reference data gets replayed."""
 
 import argparse
-from collections import deque
 import json
-from pathlib import Path
 import subprocess
 import xml.etree.ElementTree as ET
-import numpy as np
+from collections import deque
+from pathlib import Path
+
 import mujoco as mj
+import numpy as np
 import onnxruntime as ort
-from scipy.spatial.transform import Rotation
 from PIL import Image, ImageDraw, ImageFont
-from .asset import BODY30, REST, xml
+from scipy.spatial.transform import Rotation
+
+from .asset import BODY30, xml
+from .control import Drives, infer
 from .soma import skeleton
 
 
 def export(path, out):
     import torch
     from supermimic.models import MultiEncoderAE
-    from supermimic.tasks.task_spec import resolve_task_specs, TasksCfg
-    from supermimic.runners.exporter import _SingleEncoderOnnx, _export_onnx
+    from supermimic.runners.exporter import _export_onnx, _SingleEncoderOnnx
+    from supermimic.tasks.task_spec import TasksCfg, resolve_task_specs
 
     ck = torch.load(path, map_location="cpu", weights_only=True)
     cfg = ck["identity"]["cfg"]
@@ -50,28 +53,17 @@ def export(path, out):
 
 
 def predict(session, d, history, motion, t, prev):
-    base = Rotation.from_quat(d.qpos[[4, 5, 6, 3]])
-    sensor = np.r_[
-        base.inv().apply([0.0, 0.0, -1.0]),
-        d.qvel[3:6],
-        d.qpos[7:] - REST,
+    return infer(
+        session,
+        history,
+        motion,
+        t,
+        d.qpos[7:],
         d.qvel[6:],
+        d.qpos[3:7],
+        d.qvel[3:6],
         prev,
-    ]
-    history.append(sensor)
-    while len(history) < 10:
-        history.append(sensor)
-    idx = np.minimum(t + np.arange(10) * 5, len(motion["joint_pos"]) - 1)
-    future = np.c_[motion["joint_pos"][idx], motion["joint_vel"][idx]]
-    rel = base.inv() * Rotation.from_quat(motion["root_quat_w"][idx][:, [1, 2, 3, 0]])
-    x = np.concatenate(
-        [a.ravel() for a in np.split(np.array(history), [3, 6, 36, 66], axis=1)]
-        + [future.ravel(), rel.as_matrix()[:, :, :2].ravel()]
-    ).astype("f")[None]
-    action = session.run(None, {"input": x})[0][0]
-    if not np.isfinite(action).all():
-        raise RuntimeError("nonfinite action")
-    return action, x
+    )
 
 
 def scene(asset, params):
@@ -96,9 +88,7 @@ def set_reference(d, x, t):
     d.qpos[:] = np.r_[x["root_pos_w"][t], x["root_quat_w"][t], x["joint_pos"][t]]
 
 
-def rollout(m, session, params, x, net, scorer=None):
-    import torch
-
+def rollout(m, session, params, x, net, scorer=None, observer=None):
     if scorer is not None:
         scorer.reset()
     d = mj.MjData(m)
@@ -119,10 +109,7 @@ def rollout(m, session, params, x, net, scorer=None):
     slip = []
     reason = "motion_end"
     max_onnx = 0.0
-    kp, kd, cap, stall, speed, scale = [
-        np.array([params[n][key] for n in BODY30])
-        for key in ["kp", "kd", "effort", "stall", "velocity", "scale"]
-    ]
+    drives = Drives(params)
     wrists = [m.body(n + "_wrist_yaw").id for n in ("left", "right")]
     for t in range(len(x["joint_pos"])):
         set_reference(ref, x, t)
@@ -138,21 +125,19 @@ def rollout(m, session, params, x, net, scorer=None):
         if t == len(x["joint_pos"]) - 1:
             break
         prev, inputs = predict(session, d, history, x, t, prev)
-        if t % 10 == 0:
+        if net is not None and t % 10 == 0:
+            import torch
+
             with torch.no_grad():
                 raw = net(torch.from_numpy(inputs)).numpy()[0]
             max_onnx = max(max_onnx, float(np.max(abs(raw - prev))))
             np.testing.assert_allclose(raw, prev, rtol=1e-4, atol=1e-5)
-        target = REST + scale * prev
-        for _ in range(4):
-            vel = d.qvel[6:]
-            tau = kp * (target - d.qpos[7:]) - kd * vel
-            v = np.clip(vel / speed, -1 - cap / stall, 1 + cap / stall)
-            d.ctrl[:] = np.clip(
-                tau,
-                np.maximum(-cap, stall * (-1 - v)),
-                np.minimum(cap, stall * (1 - v)),
-            )
+        target = drives.target(prev)
+        for sub in range(4):
+            tau, limited = drives.pd(target, d.qpos[7:], d.qvel[6:])
+            d.ctrl[:] = limited
+            if observer is not None:
+                observer(t, sub, d, prev, target, tau, limited)
             sat.append(np.mean(abs(tau - d.ctrl) > 1e-5))
             mj.mj_step(m, d)
         if scorer is not None:
@@ -176,7 +161,7 @@ def rollout(m, session, params, x, net, scorer=None):
         wrist_p95_m=float(np.percentile(error, 95)),
         saturated_fraction=float(np.mean(sat)) if sat else None,
         slip_mean_m_s=float(np.mean(slip)) if slip else None,
-        onnx_max_abs=max_onnx,
+        onnx_max_abs=max_onnx if net is not None else None,
         **(scorer.score(x, trace) if scorer is not None else {}),
     )
 
