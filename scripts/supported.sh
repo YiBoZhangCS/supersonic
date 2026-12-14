@@ -15,6 +15,7 @@ case ${1:-} in
     esac
     export BUNDLE_ID=team-230000-v2
     exec bash scripts/capture_pc.sh passive8848 "$stage" "$clip" ;;
+  calibrate) shift; exec "$py" -B -c 'from deploy.gap import calibrate; calibrate()' "$@" ;;
   analyze) shift; exec "$py" -B -m deploy.gap "$@" ;;
   *) exec "$py" -B -m deploy.supported "$@" ;;
 esac

@@ -29,7 +29,7 @@ LEGS = ("left_leg", "right_leg")
 ALL = ("head", "waist", *ARMS, *LEGS)
 STAGES = {"upper": ("head", *ARMS), "lower": LEGS, "whole": ALL}
 WIDTH = dict(zip(ALL, (2, 2, 7, 7, 6, 6), strict=True))
-# R5 observation order, not Body30. Only moving axes are included in the score.
+# R5 observation order, not Body30. The command head order is reversed.
 SLOTS = {
     g: slice(i, i + WIDTH[g]) for g, i in zip(ALL, (0, 2, 4, 11, 18, 24), strict=True)
 }
@@ -249,8 +249,10 @@ def digest(x):
 def run(stage, path, logdir, folder=BUNDLE):
     manifest, drives, session = bundle(folder)
     cfg = json.loads((folder / "config.json").read_text())
-    start = load_npz(folder, manifest, "hold.trace.npz")["qpos"][0, 7:]
-    ref = reference(path, stage, start, folder)
+    # Freeze excitation and initial pose across rapid rounds.
+    baseline = json.loads(checked(BUNDLE / "manifest.json", MANIFEST))
+    start = load_npz(BUNDLE, baseline, "hold.trace.npz")["qpos"][0, 7:]
+    ref = reference(path, stage, start)
     mapping = PilotMapping(PILOT)
     check_bounds(ref, mapping.m.jnt_range[1:])
     if (abs(np.diff(ref, axis=0)) * HZ > drives.speed).any():
@@ -355,6 +357,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("stage", choices=STAGES)
     p.add_argument("--file", type=Path)
+    p.add_argument("--bundle", type=Path, default=BUNDLE)
     p.add_argument("--logs", type=Path, default=RT / "logs")
     p.add_argument(
         "--site-confirmed",
@@ -363,10 +366,12 @@ def main():
     )
     args = p.parse_args()
     if args.site_confirmed:
+        if args.bundle != BUNDLE:
+            p.error("offline bundles only")
         from deploy.leg_stream import onsite
 
         return onsite(args.stage, args.file, args.logs)
-    print(run(args.stage, args.file, args.logs))
+    print(run(args.stage, args.file, args.logs, args.bundle))
 
 
 if __name__ == "__main__":

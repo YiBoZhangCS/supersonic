@@ -24,7 +24,7 @@ def response(target, measured, dt=0.005):
     lag = overshoot = None
     span = np.ptp(target)
     if span > 1e-5:
-        # Signed excursion outside the commanded envelope, including return.
+        # Maximum excursion outside the commanded envelope, including return.
         overshoot = float(
             max(0, measured.max() - target.max(), target.min() - measured.min())
         )
@@ -364,6 +364,8 @@ def analyze(path, folder=BUNDLE, calibration=None):
     else:
         sim = replay(h, d, cfg)
         scores = list(measures(d, sim))
+        if h["mode"] == "r5_relative":
+            scores = scores[:12]
     label = {
         "passive8848": "passive observations only, no applied targets",
         "sim": "fixed pelvis simulation self-check",
@@ -376,6 +378,10 @@ def analyze(path, folder=BUNDLE, calibration=None):
         "source": sha256(path.read_bytes()).hexdigest(),
         "model": h["model"],
         "config": h["config"],
+        "reference": h.get(
+            "reference", digest(d["reference_q"]) if "reference_q" in d else None
+        ),
+        "asset": SHA,
         "calibration": cal,
         "engine": mj.__version__,
         "source_engine": h.get("engine"),
@@ -413,6 +419,50 @@ def analyze(path, folder=BUNDLE, calibration=None):
     )
     print(label, out, sep="\n")
     return report
+
+
+def candidate(folder, joint, field, value, evidence, output):
+    """Change one physical parameter while keeping the action contract fixed."""
+    import tempfile
+
+    m = json.loads((folder / "manifest.json").read_text())
+    raw = (folder / "config.json").read_bytes()
+    cfg = json.loads(raw)
+    if sha256(raw).hexdigest() != m["sha256"]["config.json"] or cfg["asset"] != SHA:
+        raise ValueError("baseline version")
+    if field not in ("armature", "effort", "stall", "velocity") or not evidence.strip():
+        raise ValueError("need a drive parameter and supporting evidence")
+    keys = ("kp", "kd", "scale", "armature", "velocity", "effort", "stall")
+    table = {n: {k: cfg["drives"][n][k] for k in keys} for n in BODY30}
+    table[joint][field] = value
+    data = {
+        "asset_sha256": SHA,
+        "evidence": evidence,
+        "baseline_sha256": sha256(raw).hexdigest(),
+        "joints": table,
+    }
+    text = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    with tempfile.TemporaryDirectory() as td:
+        test = Path(td) / "candidate.json"
+        test.write_text(text)
+        profile(None, test)
+    with output.open("x") as f:
+        f.write(text)
+    print(output, sha256(output.read_bytes()).hexdigest())
+
+
+def calibrate():
+    p = argparse.ArgumentParser(
+        description="Create a single-change calibration for review"
+    )
+    p.add_argument("joint", choices=BODY30)
+    p.add_argument("field", choices=["armature", "effort", "stall", "velocity"])
+    p.add_argument("value", type=float)
+    p.add_argument("--evidence", required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--bundle", type=Path, default=BUNDLE)
+    a = p.parse_args()
+    candidate(a.bundle, a.joint, a.field, a.value, a.evidence, a.out)
 
 
 if __name__ == "__main__":

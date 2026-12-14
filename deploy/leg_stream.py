@@ -74,25 +74,24 @@ def owner_args(stage):
         "--warmup",
         "60",
     ]
-    if stage != "upper":
-        args += [
-            "--leg-ctrl",
-            "pd",
-            "--leg-pd-space",
-            "joint",
-            "--leg-pd-active",
-            "--leg-pd-effort-scale",
-            "0.5",
-            "--leg-pd-latch-clamp",
-            "--leg-pd-dq-max",
-            "40",
-            "--leg-pd-raw-limit",
-            "80",
-            "--leg-pd-dq-cut",
-            "20",
-            "--leg-pd-timeout-ms",
-            "250",
-        ]
+    args += [
+        "--leg-ctrl",
+        "pd",
+        "--leg-pd-space",
+        "joint",
+        "--leg-pd-active",
+        "--leg-pd-effort-scale",
+        "0.5",
+        "--leg-pd-latch-clamp",
+        "--leg-pd-dq-max",
+        "40",
+        "--leg-pd-raw-limit",
+        "80",
+        "--leg-pd-dq-cut",
+        "20",
+        "--leg-pd-timeout-ms",
+        "250",
+    ]
     return args
 
 
@@ -153,7 +152,7 @@ def require_release(stage):
 
 def trial(stage, mapping, offsets, bounds, units, sub, client, owner):
     require_release(stage)
-    INFO = json.loads(checked(SITE_BUNDLE / "manifest.json", MANIFEST))
+    info = json.loads(checked(SITE_BUNDLE / "manifest.json", MANIFEST))
     # No device IO before the site has explicitly brought up a matching owner.
     if not sub.poll(1500):
         raise TimeoutError("no local observation source")
@@ -196,9 +195,9 @@ def trial(stage, mapping, offsets, bounds, units, sub, client, owner):
         "servo_hz_nominal": 200,
         "stream_hz_nominal": 100,
         "motor_config_sha256": CONFIG,
-        "config": INFO["sha256"]["config.json"],
-        "model": INFO["sha256"]["motion.onnx"],
-        "train_sha": INFO["train_sha"],
+        "config": info["sha256"]["config.json"],
+        "model": info["sha256"]["motion.onnx"],
+        "train_sha": info["train_sha"],
         "initial": first,
         "action": None,
         "applied_tau": None,

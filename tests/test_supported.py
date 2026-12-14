@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from deploy.gap import measures, read, replay, response
+from deploy.gap import candidate, measures, r5, read, replay, response
 from deploy.leg_stream import feedback, require_release
 from deploy.supported import ASSET, BUNDLE, STAGES, pack, reference, run
 from supersonic.asset import BODY30, REST
@@ -27,6 +27,75 @@ class Probe(unittest.TestCase):
                 require_release(stage)
         self.assertEqual(pack(np.arange(30), "whole")["head"], [1, 0])
         self.assertEqual(set(pack(np.arange(30), "lower")), {"left_leg", "right_leg"})
+
+    @unittest.skipUnless(BUNDLE.exists(), "PC config")
+    def test_candidate(self):
+        with tempfile.TemporaryDirectory() as root:
+            out = Path(root) / "test.json"
+            with self.assertRaises(ValueError):
+                candidate(BUNDLE, "left_knee_pitch", "armature", -1, "invalid", out)
+            self.assertFalse(out.exists())
+            candidate(
+                BUNDLE, "left_knee_pitch", "armature", 0.04, "synthetic test", out
+            )
+            table = json.loads(out.read_text())["joints"]
+            self.assertEqual(table["left_knee_pitch"]["armature"], 0.04)
+            self.assertEqual(table["left_knee_pitch"]["kp"], 300)
+            self.assertEqual(len(table), 30)
+
+    @unittest.skipUnless(ASSET.exists(), "PC mapping")
+    def test_r5_offline(self):
+        from deploy.leg_stream import SERVER, owner_args
+        from deploy.supported import CONFIG, MANIFEST, PILOT, SLOTS, PilotMapping
+
+        m = PilotMapping(PILOT)
+        raw = m.forward(REST)
+        flat = np.array([raw[k] for k in m.names])
+        obs = dict(pos_frame="r5", n_dof=30, **{k: flat[sl] for k, sl in SLOTS.items()})
+        head = {
+            "schema": "supported-v2",
+            "stage": "lower",
+            "server_sha256": SERVER,
+            "manifest_sha256": MANIFEST,
+            "motor_config_sha256": CONFIG,
+            "server_args": owner_args("lower"),
+            "motors": m.names,
+            "frames": 3,
+            "online_policy": False,
+        }
+        rows = []
+        for i in range(6):
+            t = i * 10_000_000
+            rows.append(
+                {
+                    "kind": "state",
+                    "seq": i,
+                    "source_ns": t,
+                    "observation": dict(obs, t=t / 1e9, seq=i),
+                }
+            )
+            if i % 2 == 0:
+                rows.append(
+                    {
+                        "kind": "request",
+                        "frame": i // 2,
+                        "seq_before": i,
+                        "wall_ns": t + 1,
+                        "send_ns": t + 1,
+                        "tcp": pack(flat, "lower"),
+                        "target_q_rad": REST,
+                    }
+                )
+                rows.append(
+                    {"kind": "ack", "frame": i // 2, "reply": "ok", "done_ns": t + 1000}
+                )
+        end = {"samples": 6, "frames": 3, "reason": "trajectory_sent"}
+        d = r5(head, rows, end)
+        self.assertIsNone(d["saturation"])
+        self.assertEqual(d["q"].shape, (11, 30))
+        rows[2]["reply"] = "fault"
+        with self.assertRaises(ValueError):
+            r5(head, rows, end)
 
     def test_timeout(self):
         class Silent:
