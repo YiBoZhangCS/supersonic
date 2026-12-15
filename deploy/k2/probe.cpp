@@ -13,7 +13,7 @@
 
 namespace probe {
 using Clock = std::chrono::steady_clock;
-using NS = std::chrono::nanoseconds;
+
 int64_t now() { timespec t{}; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000LL + t.tv_nsec; }
 struct PD {
     double ref, q, dq, p, d, raw, signed_limited, limit;
@@ -135,6 +135,24 @@ struct Trial {
         auto *m=getMotorByAlias(a);
         return m && std::isfinite(q) && q>=m->min_pos && q<=m->max_pos;
     }
+    // Check both coupled ankles and both knees in the existing MotorApi
+    // convention. Do not import the visualization swap. Limits: Body30 MJCF.
+    bool inside(const Pose &r) const {
+        if (arms && (std::abs(r[4])>90 || std::abs(r[11])>90)) return false;
+        if (!legs) return true;
+        constexpr double lo[]={-.175,-1.047,-1.513,0,-1.047,-.436};
+        constexpr double hi[]={1.047,1.047,.399,2.138,.349,.436};
+        for(int side=0;side<2;side++){
+            std::array<double,6> rods{};
+            std::copy_n(r.begin()+18+6*side,6,rods.begin());
+            auto q=convertLegPoseR5ToJoint(rods,side==0,false,LegJointConvention::MotorApi);
+            for(int j=0;j<6;j++) if(!std::isfinite(q[j]) || q[j]<lo[j] || q[j]>hi[j])return false;
+            double roll=side?-q[5]:q[5];
+            if(std::abs(detail::ankleL1(q[4],roll)-rods[4])>.1 ||
+               std::abs(detail::ankleL2(q[4],roll)-rods[5])>.1) return false;
+        }
+        return true;
+    }
     bool healthy(int a) {
         return isJointFeedbackValid(master,a) && master.getErrorCode(a)==0
             && !(master.getStatusWord(a)&8) && valid(a,readJointPosR5(master,a));
@@ -152,7 +170,9 @@ struct Trial {
         bool clear=complete;
         for(int a:body.enable_motor_aliases){
             unsigned sw=master.getStatusWord(a);
-            clear=clear && sw!=0 && !(sw&4) && master.getEnableRequested(a)==0;
+            const auto state=sw&0x6f;
+            clear=clear && (state==0x21 || state==0x23 || (sw&0x4f)==0x40)
+                && master.getErrorCode(a)==0 && master.getEnableRequested(a)==0;
         }
         off_count=clear ? off_count+1:0;
         if(t-stop_time>=500000000 && off_count>=20) {off=true; master.stop();}
@@ -185,6 +205,7 @@ struct Trial {
             }
             prev[i]=q;
         }
+        if(!inside(r.measured)||!inside(r.reference))return stop("joint_range_or_ankle_IK");
         if(interrupted) return stop("signal");
         // Order is exactly the registered semantic order checked before init.
         if(count%4==0) {
@@ -212,7 +233,11 @@ struct Trial {
                     std::abs(r.command[18+j])>80) return stop("invalid_PD",body.motor_aliases[18+j]);
             }
         }
-        for(int i=0;i<width;i++) r.target[i]=readTargetPositionR5(master,body.motor_aliases[i]);
+        for(int i=0;i<width;i++) {
+            int a=body.motor_aliases[i];
+            r.target[i]=readTargetPositionR5(master,a);
+            if(selected(a)&&!valid(a,r.target[i]))return stop("target_range",a);
+        }
         r.done=now();
         if(++count==(monitor?400:samples)) stop("complete");
     }
@@ -224,6 +249,7 @@ struct Trial {
             if(t-start>60000000000LL) return stop("warmup_timeout");
             if(!complete) {stable=0;return;}
             for(int a:body.enable_motor_aliases){
+                if(!isJointFeedbackValid(master,a)) {stable=0;return;}
                 if(!healthy(a)) return stop("pre_enable_feedback",a);
                 if(master.getStatusWord(a)&4) return stop("already_enabled",a);
             }
@@ -235,6 +261,13 @@ struct Trial {
                 double q=readJointPosR5(master,a);
                 if(!valid(a,q+offset(a,6))) return stop("no_travel",a);
             }
+            Pose initial{},peak{};
+            for(int i=0;i<width;i++){
+                int a=body.motor_aliases[i];
+                initial[i]=readJointPosR5(master,a);
+                peak[i]=initial[i]+offset(a,6);
+            }
+            if(!inside(initial)||!inside(peak))return stop("pre_enable_joint_range");
             syncTargetsFromActual(master,body.enable_motor_aliases);
             if(interrupted) return stop("signal");
             master.setMonitorMode(false);
@@ -248,6 +281,7 @@ struct Trial {
         bool ready=true;
         for(int a:body.enable_motor_aliases){
             if(!healthy(a)) return stop("drive_fault",a);
+            if((master.getStatusWord(a)&0x6f)==7)return stop("quick_stop",a);
             if(!master.isOperationEnabled(a) || (master.getStatusWord(a)&0x6f)!=0x27) {
                 if(phase==Sampling) return stop("lost_enable",a);
                 ready=false;
@@ -284,13 +318,18 @@ struct Trial {
         return (!enabled||off) && std::string(reason)=="complete"?0:4;
     }
     bool save(FILE* f, const char* stage,int rc) {
-        std::fprintf(f,"{\"schema\":\"k2-stream-1\",\"stage\":\"%s\",\"reason\":\"%s\","
+#ifdef K2_TRANSPORT_TEST
+        const char* source="transport_test";
+#else
+        const char* source="k2_owner";
+#endif
+        std::fprintf(f,"{\"schema\":\"k2-stream-1\",\"source\":\"%s\",\"stage\":\"%s\",\"reason\":\"%s\","
             "\"fault_alias\":%d,\"signal\":%d,\"enabled\":%s,\"disabled_confirmed\":%s,"
             "\"samples\":%d,\"rc\":%d,\"support\":\"suspended\",\"policy_action\":null,"
             "\"pd_space\":\"joint\",\"effort_scale\":0.5,\"limit_nm\":130,\"raw_cap\":80,"
             "\"kp\":[150,400,200,300,60,60],\"kd\":[30,30,15,30,10,10],"
             "\"dq_alpha\":0.25,\"ruckig_speed\":3,\"hz\":200,\"ref_hz\":50,"
-            "\"clock\":\"steady_ns\",\"motors\":[",stage,reason,fault_alias,
+            "\"clock\":\"steady_ns\",\"motors\": [",source,stage,reason,fault_alias,
             int(interrupted),enabled?"true":"false",off?"true":"false",count,rc);
         for(int i=0;i<width;i++){
             auto *m=getMotorByAlias(body.motor_aliases[i]);

@@ -308,11 +308,16 @@ def plot(out, h, d, sim):
         ("trunk_head", range(12, 16)),
         ("arms", range(16, 30)),
     ]:
+        if "active" in d:
+            axes = [i for i in axes if i in d["active"]]
+            if not axes:
+                continue
         fig, grid = plt.subplots(
             len(axes) // 2,
             2,
             figsize=(13, len(axes) * 1.05),
             sharex=True,
+            squeeze=False,
             layout="constrained",
         )
         for ax, i in zip(grid.flat, axes, strict=True):
@@ -342,7 +347,63 @@ def plot(out, h, d, sim):
         plt.close(fig)
 
 
+def policy_preview(out, data, cfg):
+    """Offline on actual shadow samples. Screen the arm path even if a leg fails."""
+    from collections import Counter
+
+    from supersonic.control import GROUP_IDX, HEAD, Drives
+    from supersonic.dispatch import Routing
+
+    drives = Drives(cfg["drives"])
+    route = Routing(PilotMapping(PILOT), drives)
+    counts = Counter()
+    with gzip.open(out / "pd_preview.jsonl.gz", "wt") as f:
+        for i, t in enumerate(data["time"]):
+            q, dq, action, target = (
+                data[k][i] for k in ("q", "dq", "action", "target")
+            )
+            p = drives.kp * (target - q)
+            d = -drives.kd * dq
+            raw, tau = drives.pd(target, q, dq)
+            row = {
+                "t": float(t),
+                "p": p[BODY].tolist(),
+                "d": d[BODY].tolist(),
+                "raw_nm": raw[BODY].tolist(),
+                "limited_nm": tau[BODY].tolist(),
+                "writable": False,
+            }
+            for key, groups in [
+                ("upper", ("arm",)),
+                ("body28", tuple(GROUP_IDX)),
+            ]:
+                proposal = {
+                    "action": action,
+                    "target": target,
+                    "pd_limited": tau[BODY],
+                    "head_rad": target[HEAD],
+                    "groups_nm": {g: tau[GROUP_IDX[g]] for g in groups},
+                }
+                try:
+                    row[key] = route.inspect(q, dq, proposal)
+                    counts[key + "_converted"] += 1
+                    counts.update(key + "_" + k for k in row[key]["blocked"])
+                except (ValueError, ArithmeticError, np.linalg.LinAlgError) as exc:
+                    row[key] = {"rejected": str(exc), "writable": False}
+                    counts[key + "_rejected"] += 1
+            f.write(json.dumps(row, allow_nan=False) + "\n")
+    return dict(counts)
+
+
 def analyze(path, folder=BUNDLE, calibration=None):
+    if path.name.endswith((".csv", ".csv.gz")):
+        from .k2.response import legacy
+
+        return legacy(path)
+    if path.name in ("capture.jsonl", "capture.jsonl.partial", "test-only.jsonl"):
+        from .k2.response import analyze_native
+
+        return analyze_native(path, folder, calibration, measures, plot, response)
     h, d, cfg = read(path, folder)
     cal = None
     if calibration:
@@ -397,6 +458,8 @@ def analyze(path, folder=BUNDLE, calibration=None):
     out = path.with_name(path.name[:-9] + ("-" + cal[:12] if cal else "") + ".gap")
     out.mkdir(exist_ok=True)
     plot(out, h, d, sim)
+    if h["mode"] == "passive8848":
+        report["pd_preview"] = policy_preview(out, d, cfg)
     if sim is not None:
         np.savez_compressed(
             out / "response.npz",

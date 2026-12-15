@@ -73,6 +73,25 @@ int main(int argc,char **argv){
     fault=argv[2];
     std::signal(SIGINT,probe::cancel);
     probe::Trial trial(argv[1]);
+    // Reconstruct only the first R5 measurement of a previous owner log.
+    // It is the only record where a zero-initialized velocity filter is plausible.
+    if(fault=="first-row") {
+        assert(trial.legs && !trial.arms);
+        double reference[12];
+        for(int i=0;i<12;i++){
+            int a=trial.body.motor_aliases[18+i];
+            double actual;
+            assert(std::cin>>reference[i]>>actual);
+            motors[a].pos=convertR5PositionToRaw(actual,*lookupR5JointParams(a));
+            motors[a].enabled=true;
+        }
+        executeLegCstHostPdStep(trial.master,kLeftLegAliases,kRightLegAliases,
+            true,reference,true,reference+6,true,probe::Clock::now(),.005,
+            g_leg_cst_pd_cfg,g_leg_cst_pd_rt);
+        for(int a:trial.body.enable_motor_aliases)std::cerr<<motors[a].torque<<" ";
+        std::cerr<<"\n";
+        return 0;
+    }
     int rc=trial.run();
     if(fault=="error"){assert(!trial.enabled && !writes);assert(rc);return 0;}
     if(trial.monitor){assert(!writes&&!trial.enabled);}
@@ -84,8 +103,8 @@ int main(int argc,char **argv){
         assert(std::string(trial.reason)==(fault=="timeout"?"bus_timeout":"signal"));
     }
     fprintf(stderr,"test %s %s n=%d reason=%s off=%d\n",argv[1],argv[2],trial.count,trial.reason,trial.off);
-    if(fault=="none"){
-        FILE*f=fopen("test-only.jsonl","w");
+    if(fault=="none" || fault=="signal"){
+        FILE*f=fopen(fault=="none"?"test-only.jsonl":"capture.jsonl.partial","w");
         assert(trial.save(f,argv[1],rc));fclose(f);
     }
 }

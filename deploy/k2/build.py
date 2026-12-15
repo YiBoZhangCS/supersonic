@@ -2,8 +2,8 @@
 
 import argparse
 import hashlib
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TEAM = "home/kepler/zsx/kepler_tcp"

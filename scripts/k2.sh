@@ -16,9 +16,21 @@ case ${1:-} in
     "$py" -B deploy/k2/build.py "$build"
     sha256sum "$build/probe" > "$build/checksum"
     exit ;;
+ policy)
+    mkdir -p "$base/logs"
+    dir=$(mktemp -d "$base/logs/$(date +%Y%m%d-%H%M%S)-policy-XXXXXX")
+    echo "$dir"
+    echo "$sha policy" > "$dir/versions"
+    export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONNOUSERSITE=1
+    "$py" -B -u -m supersonic.shadow "$bundle" --pilot /home/kepler/pilot \
+        --source passive8848 --case standwalk --stage full --seconds 7 \
+        2>"$dir/controller.log" | gzip -1 > "$dir/shadow.jsonl.gz.partial"
+    mv "$dir/shadow.jsonl.gz.partial" "$dir/shadow.jsonl.gz"
+    echo "SHADOW ONLY $dir/shadow.jsonl.gz"
+    exit ;;
  inspect) flag=--monitor ;;
  upper|lower|mixed) flag=--site-confirmed ;;
- *) echo "build | inspect | lower | upper | mixed"; exit 2 ;;
+ *) echo "build | policy | inspect | lower | upper | mixed"; exit 2 ;;
 esac
 [[ $# == 1 && -t 0 && -t 1 ]] || exit 2
 sha256sum --quiet -c "$build/checksum"
