@@ -4,6 +4,7 @@ import csv
 import gzip
 import json
 from hashlib import sha256
+from pathlib import Path
 
 import mujoco as mj
 import numpy as np
@@ -282,6 +283,8 @@ def analyze_native(path, folder, calibration, measures, plot, response):
     report = {
         "comparison": "transport test" if synthetic else "K2 controller",
         "header": h,
+        "partial": h["reason"] != "complete" or bool(h["rc"]),
+        "stop_confirmed": bool(h["disabled_confirmed"]) if h["enabled"] else None,
         "source": sha256(path.read_bytes()).hexdigest(),
         "samples": len(rows),
         "joints": [],
@@ -292,8 +295,12 @@ def analyze_native(path, folder, calibration, measures, plot, response):
         report["versions"] = (path.parent / "versions").read_text()
         if h["stage"] != report["versions"].splitlines()[0].split()[-1]:
             raise ValueError("owner metadata")
-    if not rows:
-        return write(out, report)
+        if (
+            h["stage"] != "inspect"
+            and not report["partial"]
+            and (not report["stop_confirmed"] or len(rows) != 2400)
+        ):
+            raise ValueError("missing final state confirmation")
     if len(rows) < 2:
         return write(out, report)
     d = unpack(h, rows)
@@ -302,7 +309,6 @@ def analyze_native(path, folder, calibration, measures, plot, response):
         np.diff(d["time"]) * 1000, [50, 95, 100]
     ).tolist()
     report["initial_mapping"] = d.pop("initial_mapping")
-    report["partial"] = h["reason"] != "complete" or bool(h["rc"])
     if h["stage"] == "inspect":
         report["drive_errors"] = d["error"].max(axis=0).tolist()
         return write(out, report)
@@ -319,12 +325,22 @@ def analyze_native(path, folder, calibration, measures, plot, response):
         cfg["drives"] = profile(None, calibration)
         report["calibration"] = sha256(calibration.read_bytes()).hexdigest()
         out = out.with_name(out.name + "-" + report["calibration"][:12])
-    if (
-        not synthetic
-        and not report["partial"]
-        and (not h["disabled_confirmed"] or not h["enabled"] or len(rows) != 2400)
-    ):
-        raise ValueError("missing final state confirmation")
+    if not synthetic:
+        # A run can outlive the version installed on the workstation.
+        # Compare only when the full controller inputs and bundle match.
+        recorded = {}
+        for line in report["versions"].splitlines()[2:]:
+            digest, name = line.split(maxsplit=1)
+            recorded[Path(name).name] = digest
+        for source in (
+            cfg_path,
+            folder / "motion.onnx",
+            folder / "manifest.json",
+            Path(__file__).with_name("inputs.sha256"),
+            Path(__file__).with_name("libraries.sha256"),
+        ):
+            if recorded.get(source.name) != sha256(source.read_bytes()).hexdigest():
+                raise ValueError("field version mismatch: " + source.name)
     sim = simulate_owner(h, d, cfg["drives"])
     for i, score in enumerate(measures(d, sim)):
         if i not in d["active"]:
@@ -355,4 +371,6 @@ def analyze_native(path, folder, calibration, measures, plot, response):
         out / "response.npz", **d, sim_q=sim[0], sim_dq=sim[1], joint_names=BODY30
     )
     plot(out, {"mode": report["comparison"], "stage": h["stage"]}, d, sim)
+    if "leg_pd" in d:
+        torque_plot(out, d)
     return write(out, report)

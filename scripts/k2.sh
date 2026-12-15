@@ -54,7 +54,7 @@ check_free
 mkdir -p "$base/logs"
 dir=$(mktemp -d "$base/logs/$(date +%Y%m%d-%H%M%S)-$1-XXXXXX")
 echo "日志 $dir"
-{ echo "$sha $1"; date -Ins; sha256sum "$build/probe" "$bundle"/{config.json,motion.onnx,manifest.json} deploy/k2/inputs.sha256; } > "$dir/versions"
+{ echo "$sha $1"; date -Ins; sha256sum "$build/probe" "$bundle"/{config.json,motion.onnx,manifest.json} deploy/k2/{inputs,libraries}.sha256; } > "$dir/versions"
 cd "$dir"
 # Keep the controlling TTY on stdin. No pipeline between sudo and the owner.
 # The child handles signals and completes shutdown before we read its status.
