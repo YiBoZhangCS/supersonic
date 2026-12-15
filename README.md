@@ -1,8 +1,8 @@
 # SuperSonic · K2 全身运动跟踪
 
-**当前阶段：快速 Sim-to-Real 迭代，电机写入未放行。** 复用 SuperMimic GenCoord、MuJoCo Warp、运动编码和 BPTT。先对齐 Body30 参考、执行和反馈，再接入 VR / VLA / WAM。带动力实验必须另行完成现场安全确认。
+**当前阶段为 K2 悬吊采集准备。** 双腿 PD+CST、双肩 CSP 及联动前台程序已在本机编译，现场启停与跟踪待验证。230k 仅作影子推理。 复用 SuperMimic GenCoord、MuJoCo Warp、运动编码和 BPTT。先对齐 Body30 参考、执行和反馈，再接入 VR / VLA / WAM。带动力实验必须另行完成现场安全确认。
 
-- [三段轨迹、日志分析与重训](docs/实机部署.md) · [仿真参数与真机差异](docs/仿真参数.md) · [230k 报告与训练审计](docs/评估.md) · [逐轴参数及不确定性](docs/执行器.md) · [Demo（本机隧道）](http://127.0.0.1:8731/)
+- [实机部署、三段采集与日志分析](docs/实机部署.md) · [仿真参数与真机差异](docs/仿真参数.md) · [230k 报告与训练审计](docs/评估.md) · [逐轴参数及不确定性](docs/执行器.md) · [Demo（本机隧道）](http://127.0.0.1:8731/)
 - 当前候选是 **230,000 步**，不是快速轮次的短测权重。独立留出跑完 337/337，双腕 P95 中位 16.85 cm；36 条超过 50 cm。仅供仿真、离线回放及只读影子验证，不能据此使能。
 
 服务器使用 `conda activate /usr/local/anaconda3/envs/supermimic`。本仓从根目录 `python -m supersonic...` 运行；公共环境不依赖私有源码、个人数据或 editable 安装。上游 SuperMimic `278681ec185fe031a30c63b17cd6ca0eb9102f1b`，mjlab_research `379c55e88b1dec73f93943e524a879b2ebbf45c5`，按前者 uv.lock 装运行依赖，再从这两个 SHA 构建 wheel。建议设置 `PYTHONNOUSERSITE=1`、`WANDB_MODE=offline`。
